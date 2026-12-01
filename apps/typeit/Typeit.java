@@ -43,7 +43,7 @@ import picocli.CommandLine.Option;
 /// Designed for remote sessions, VDIs (Citrix, VMware Horizon, RDP), and virtual
 /// machines where copy-paste is blocked by security policy, but keyboard input
 /// events are accepted.
-@Command(name = "typeit", mixinStandardHelpOptions = true, version = "typeit 2.0.1", description = "Simulates typing clipboard text (or specified string) into the active window after a"
+@Command(name = "typeit", mixinStandardHelpOptions = true, version = "typeit 2.0.2", description = "Simulates typing clipboard text (or specified string) into the active window after a"
 		+ " countdown delay.", footer = { "", "Linux Wayland Note:",
 				"  Direct kernel virtual input (/dev/uinput via FFM) requires membership in the",
 				"  'input' group: sudo usermod -aG input $USER (requires re-login).",
@@ -407,6 +407,8 @@ class Typeit implements Callable<Integer> {
 		return null;
 	}
 
+	private static final int MODIFIER_SETTLE_MS = 25;
+
 	/// Common interface for keyboard simulation backends.
 	interface KeyboardDriver extends AutoCloseable {
 		String name();
@@ -470,6 +472,7 @@ class Typeit implements Callable<Integer> {
 		private final MethodHandle ioctlIntHandle;
 		private final MethodHandle writeHandle;
 		private final MethodHandle closeHandle;
+		private boolean shiftPressed;
 
 		public static boolean isAvailable() {
 			var uinputPath = Path.of("/dev/uinput");
@@ -563,17 +566,26 @@ class Typeit implements Callable<Integer> {
 			}
 		}
 
-		private void sendKey(short code, boolean shifted) {
+		private void setShift(boolean shifted) {
+			if (shifted == shiftPressed) {
+				return;
+			}
 			if (shifted) {
 				emitEvent(KEY_LEFTSHIFT, 1);
-				pause(1);
-			}
-			emitEvent(code, 1);
-			emitEvent(code, 0);
-			if (shifted) {
-				pause(1);
+				pause(Math.max(speed, MODIFIER_SETTLE_MS));
+			} else {
+				pause(speed);
 				emitEvent(KEY_LEFTSHIFT, 0);
+				pause(Math.max(speed, MODIFIER_SETTLE_MS));
 			}
+			shiftPressed = shifted;
+		}
+
+		private void sendKey(short code, boolean shifted) {
+			setShift(shifted);
+			emitEvent(code, 1);
+			pause(speed);
+			emitEvent(code, 0);
 			pause(speed);
 		}
 
@@ -653,7 +665,10 @@ class Typeit implements Callable<Integer> {
 			case '?' -> sendKey(KEY_SLASH, true);
 			case '`' -> sendKey(KEY_GRAVE, false);
 			case '~' -> sendKey(KEY_GRAVE, true);
-			default -> System.err.println("Skipping unmappable character.");
+			default -> {
+				setShift(false);
+				System.err.println("Skipping unmappable character.");
+			}
 			}
 		}
 
@@ -698,6 +713,10 @@ class Typeit implements Callable<Integer> {
 		@Override
 		public void close() {
 			if (fd >= 0) {
+				try {
+					setShift(false);
+				} catch (Throwable _) {
+				}
 				try {
 					int _ = (int) ioctlIntHandle.invokeExact(fd, UI_DEV_DESTROY, 0L);
 					int _ = (int) closeHandle.invokeExact(fd);
@@ -814,13 +833,56 @@ class Typeit implements Callable<Integer> {
 		}
 	}
 
+	interface KeyInput {
+		void setAutoDelay(int ms);
+
+		void keyPress(int keyCode);
+
+		void keyRelease(int keyCode);
+
+		void delay(int ms);
+	}
+
 	/// Standard `java.awt.Robot` Driver (for Windows, macOS, and Linux X11).
 	static class RobotKeyboardDriver implements KeyboardDriver {
-		private final Robot robot;
+		private final KeyInput robot;
+		private final int modifierDelay;
+		private boolean shiftPressed;
 
 		public RobotKeyboardDriver(int speed) throws Exception {
-			this.robot = new Robot();
-			this.robot.setAutoDelay(Math.max(1, speed));
+			this(createRobotInput(), speed);
+		}
+
+		RobotKeyboardDriver(KeyInput robot, int speed) {
+			int effectiveSpeed = Math.max(1, speed);
+			this.robot = robot;
+			this.robot.setAutoDelay(effectiveSpeed);
+			this.modifierDelay = Math.max(0, MODIFIER_SETTLE_MS - effectiveSpeed);
+		}
+
+		private static KeyInput createRobotInput() throws Exception {
+			var awtRobot = new Robot();
+			return new KeyInput() {
+				@Override
+				public void setAutoDelay(int ms) {
+					awtRobot.setAutoDelay(ms);
+				}
+
+				@Override
+				public void keyPress(int keyCode) {
+					awtRobot.keyPress(keyCode);
+				}
+
+				@Override
+				public void keyRelease(int keyCode) {
+					awtRobot.keyRelease(keyCode);
+				}
+
+				@Override
+				public void delay(int ms) {
+					awtRobot.delay(ms);
+				}
+			};
 		}
 
 		@Override
@@ -831,16 +893,14 @@ class Typeit implements Callable<Integer> {
 		@Override
 		public void typeChar(char c) {
 			if (c == '\n') {
-				robot.keyPress(KeyEvent.VK_ENTER);
-				robot.keyRelease(KeyEvent.VK_ENTER);
+				sendKey(KeyEvent.VK_ENTER, false);
 				return;
 			}
 			if (c == '\r') {
 				return;
 			}
 			if (c == '\t') {
-				robot.keyPress(KeyEvent.VK_TAB);
-				robot.keyRelease(KeyEvent.VK_TAB);
+				sendKey(KeyEvent.VK_TAB, false);
 				return;
 			}
 
@@ -848,17 +908,7 @@ class Typeit implements Callable<Integer> {
 			int keyCode = getKeyCode(c);
 
 			if (keyCode != KeyEvent.VK_UNDEFINED) {
-				if (shift) {
-					robot.keyPress(KeyEvent.VK_SHIFT);
-				}
-				try {
-					robot.keyPress(keyCode);
-					robot.keyRelease(keyCode);
-				} finally {
-					if (shift) {
-						robot.keyRelease(KeyEvent.VK_SHIFT);
-					}
-				}
+				sendKey(keyCode, shift);
 			} else {
 				typeSymbolChar(c);
 			}
@@ -880,65 +930,89 @@ class Typeit implements Callable<Integer> {
 
 		private void typeSymbolChar(char c) {
 			switch (c) {
-			case '!' -> typeShifted(KeyEvent.VK_1);
-			case '@' -> typeShifted(KeyEvent.VK_2);
-			case '#' -> typeShifted(KeyEvent.VK_3);
-			case '$' -> typeShifted(KeyEvent.VK_4);
-			case '%' -> typeShifted(KeyEvent.VK_5);
-			case '^' -> typeShifted(KeyEvent.VK_6);
-			case '&' -> typeShifted(KeyEvent.VK_7);
-			case '*' -> typeShifted(KeyEvent.VK_8);
-			case '(' -> typeShifted(KeyEvent.VK_9);
-			case ')' -> typeShifted(KeyEvent.VK_0);
-			case '-' -> typePlain(KeyEvent.VK_MINUS);
-			case '_' -> typeShifted(KeyEvent.VK_MINUS);
-			case '=' -> typePlain(KeyEvent.VK_EQUALS);
-			case '+' -> typeShifted(KeyEvent.VK_EQUALS);
-			case '[' -> typePlain(KeyEvent.VK_OPEN_BRACKET);
-			case '{' -> typeShifted(KeyEvent.VK_OPEN_BRACKET);
-			case ']' -> typePlain(KeyEvent.VK_CLOSE_BRACKET);
-			case '}' -> typeShifted(KeyEvent.VK_CLOSE_BRACKET);
-			case '\\' -> typePlain(KeyEvent.VK_BACK_SLASH);
-			case '|' -> typeShifted(KeyEvent.VK_BACK_SLASH);
-			case ';' -> typePlain(KeyEvent.VK_SEMICOLON);
-			case ':' -> typeShifted(KeyEvent.VK_SEMICOLON);
-			case '\'' -> typePlain(KeyEvent.VK_QUOTE);
-			case '"' -> typeShifted(KeyEvent.VK_QUOTE);
-			case ',' -> typePlain(KeyEvent.VK_COMMA);
-			case '<' -> typeShifted(KeyEvent.VK_COMMA);
-			case '.' -> typePlain(KeyEvent.VK_PERIOD);
-			case '>' -> typeShifted(KeyEvent.VK_PERIOD);
-			case '/' -> typePlain(KeyEvent.VK_SLASH);
-			case '?' -> typeShifted(KeyEvent.VK_SLASH);
-			case '`' -> typePlain(KeyEvent.VK_BACK_QUOTE);
-			case '~' -> typeShifted(KeyEvent.VK_BACK_QUOTE);
-			default -> System.err.println("Skipping unmappable character.");
+			case '!' -> sendKey(KeyEvent.VK_1, true);
+			case '@' -> sendKey(KeyEvent.VK_2, true);
+			case '#' -> sendKey(KeyEvent.VK_3, true);
+			case '$' -> sendKey(KeyEvent.VK_4, true);
+			case '%' -> sendKey(KeyEvent.VK_5, true);
+			case '^' -> sendKey(KeyEvent.VK_6, true);
+			case '&' -> sendKey(KeyEvent.VK_7, true);
+			case '*' -> sendKey(KeyEvent.VK_8, true);
+			case '(' -> sendKey(KeyEvent.VK_9, true);
+			case ')' -> sendKey(KeyEvent.VK_0, true);
+			case '-' -> sendKey(KeyEvent.VK_MINUS, false);
+			case '_' -> sendKey(KeyEvent.VK_MINUS, true);
+			case '=' -> sendKey(KeyEvent.VK_EQUALS, false);
+			case '+' -> sendKey(KeyEvent.VK_EQUALS, true);
+			case '[' -> sendKey(KeyEvent.VK_OPEN_BRACKET, false);
+			case '{' -> sendKey(KeyEvent.VK_OPEN_BRACKET, true);
+			case ']' -> sendKey(KeyEvent.VK_CLOSE_BRACKET, false);
+			case '}' -> sendKey(KeyEvent.VK_CLOSE_BRACKET, true);
+			case '\\' -> sendKey(KeyEvent.VK_BACK_SLASH, false);
+			case '|' -> sendKey(KeyEvent.VK_BACK_SLASH, true);
+			case ';' -> sendKey(KeyEvent.VK_SEMICOLON, false);
+			case ':' -> sendKey(KeyEvent.VK_SEMICOLON, true);
+			case '\'' -> sendKey(KeyEvent.VK_QUOTE, false);
+			case '"' -> sendKey(KeyEvent.VK_QUOTE, true);
+			case ',' -> sendKey(KeyEvent.VK_COMMA, false);
+			case '<' -> sendKey(KeyEvent.VK_COMMA, true);
+			case '.' -> sendKey(KeyEvent.VK_PERIOD, false);
+			case '>' -> sendKey(KeyEvent.VK_PERIOD, true);
+			case '/' -> sendKey(KeyEvent.VK_SLASH, false);
+			case '?' -> sendKey(KeyEvent.VK_SLASH, true);
+			case '`' -> sendKey(KeyEvent.VK_BACK_QUOTE, false);
+			case '~' -> sendKey(KeyEvent.VK_BACK_QUOTE, true);
+			default -> {
+				setShift(false);
+				System.err.println("Skipping unmappable character.");
+			}
 			}
 		}
 
-		private void typePlain(int keyCode) {
-			robot.keyPress(keyCode);
-			robot.keyRelease(keyCode);
+		private void setShift(boolean shifted) {
+			if (shifted == shiftPressed) {
+				return;
+			}
+			if (shifted) {
+				robot.keyPress(KeyEvent.VK_SHIFT);
+			} else {
+				robot.keyRelease(KeyEvent.VK_SHIFT);
+			}
+			if (modifierDelay > 0) {
+				robot.delay(modifierDelay);
+			}
+			shiftPressed = shifted;
 		}
 
-		private void typeShifted(int keyCode) {
-			robot.keyPress(KeyEvent.VK_SHIFT);
+		private void sendKey(int keyCode, boolean shifted) {
+			setShift(shifted);
 			try {
 				robot.keyPress(keyCode);
 				robot.keyRelease(keyCode);
-			} finally {
-				robot.keyRelease(KeyEvent.VK_SHIFT);
+			} catch (RuntimeException e) {
+				releaseShiftQuietly();
+				throw e;
+			}
+		}
+
+		private void releaseShiftQuietly() {
+			if (shiftPressed) {
+				try {
+					setShift(false);
+				} catch (RuntimeException _) {
+					shiftPressed = false;
+				}
 			}
 		}
 
 		@Override
 		public void pressEnter() {
-			robot.keyPress(KeyEvent.VK_ENTER);
-			robot.keyRelease(KeyEvent.VK_ENTER);
+			sendKey(KeyEvent.VK_ENTER, false);
 		}
 
 		@Override
 		public void close() {
+			releaseShiftQuietly();
 		}
 	}
 

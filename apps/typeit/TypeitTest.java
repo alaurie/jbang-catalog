@@ -12,11 +12,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.event.KeyEvent;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.platform.engine.discovery.DiscoverySelectors;
 import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
@@ -157,6 +160,101 @@ public class TypeitTest {
 		assertFalse(result.stdout().contains("♣"));
 		assertFalse(result.stderr().contains("☃"));
 		assertFalse(result.stderr().contains("♣"));
+	}
+
+	@Test
+	void testRobotDriverReleasesShiftWithSettleDelayBeforeNextUnshiftedKey() {
+		var input = new RecordingKeyInput();
+		try (var driver = new Typeit.RobotKeyboardDriver(input, 10)) {
+			driver.typeChar('!');
+			driver.typeChar('a');
+		}
+
+		assertEquals(10, input.autoDelay);
+		assertEquals(List.of(
+				"PRESS:" + KeyEvent.VK_SHIFT,
+				"DELAY:15",
+				"PRESS:" + KeyEvent.VK_1,
+				"RELEASE:" + KeyEvent.VK_1,
+				"RELEASE:" + KeyEvent.VK_SHIFT,
+				"DELAY:15",
+				"PRESS:" + KeyEvent.VK_A,
+				"RELEASE:" + KeyEvent.VK_A), input.events);
+	}
+
+	@Test
+	void testRobotDriverKeepsShiftHeldAcrossConsecutiveShiftedCharsAndReleasesOnClose() {
+		var input = new RecordingKeyInput();
+		try (var driver = new Typeit.RobotKeyboardDriver(input, 25)) {
+			driver.typeChar('!');
+			driver.typeChar('A');
+			driver.typeChar('@');
+		}
+
+		assertEquals(25, input.autoDelay);
+		assertEquals(List.of(
+				"PRESS:" + KeyEvent.VK_SHIFT,
+				"PRESS:" + KeyEvent.VK_1,
+				"RELEASE:" + KeyEvent.VK_1,
+				"PRESS:" + KeyEvent.VK_A,
+				"RELEASE:" + KeyEvent.VK_A,
+				"PRESS:" + KeyEvent.VK_2,
+				"RELEASE:" + KeyEvent.VK_2,
+				"RELEASE:" + KeyEvent.VK_SHIFT), input.events);
+	}
+
+	@Test
+	void testRobotDriverReleasesShiftBeforeEnterAndTab() {
+		var input = new RecordingKeyInput();
+		try (var driver = new Typeit.RobotKeyboardDriver(input, 10)) {
+			driver.typeChar('_');
+			driver.typeChar('\t');
+			driver.typeChar('+');
+			driver.pressEnter();
+		}
+
+		assertEquals(List.of(
+				"PRESS:" + KeyEvent.VK_SHIFT,
+				"DELAY:15",
+				"PRESS:" + KeyEvent.VK_MINUS,
+				"RELEASE:" + KeyEvent.VK_MINUS,
+				"RELEASE:" + KeyEvent.VK_SHIFT,
+				"DELAY:15",
+				"PRESS:" + KeyEvent.VK_TAB,
+				"RELEASE:" + KeyEvent.VK_TAB,
+				"PRESS:" + KeyEvent.VK_SHIFT,
+				"DELAY:15",
+				"PRESS:" + KeyEvent.VK_EQUALS,
+				"RELEASE:" + KeyEvent.VK_EQUALS,
+				"RELEASE:" + KeyEvent.VK_SHIFT,
+				"DELAY:15",
+				"PRESS:" + KeyEvent.VK_ENTER,
+				"RELEASE:" + KeyEvent.VK_ENTER), input.events);
+	}
+
+	private static final class RecordingKeyInput implements Typeit.KeyInput {
+		private final List<String> events = new ArrayList<>();
+		private int autoDelay;
+
+		@Override
+		public void setAutoDelay(int ms) {
+			this.autoDelay = ms;
+		}
+
+		@Override
+		public void keyPress(int keyCode) {
+			events.add("PRESS:" + keyCode);
+		}
+
+		@Override
+		public void keyRelease(int keyCode) {
+			events.add("RELEASE:" + keyCode);
+		}
+
+		@Override
+		public void delay(int ms) {
+			events.add("DELAY:" + ms);
+		}
 	}
 
 	private static final class RecordingDriver implements Typeit.KeyboardDriver {
