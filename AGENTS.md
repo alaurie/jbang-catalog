@@ -28,7 +28,7 @@ Instructions, conventions, and engineering standards for AI coding agents operat
 //DEPS info.picocli:picocli:4.7.7
 //DEPS info.picocli:picocli-codegen:4.7.7
 //JAVAC_OPTIONS -proc:full
-//JAVA_OPTIONS --enable-native-access=ALL-UNNAMED -XX:+UseSerialGC -Xms4m -Xmx32m -XX:TieredStopAtLevel=1 -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=16m -XX:-UsePerfData
+//JAVA_OPTIONS -XX:+UseSerialGC -Xms4m -Xmx32m -XX:TieredStopAtLevel=1 -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=16m -XX:-UsePerfData
 //NATIVE_OPTIONS -O2 -march=native --no-fallback
 
 package <app-name>;
@@ -39,15 +39,16 @@ package <app-name>;
   - **Picocli Reflection Metadata**: Include `//DEPS info.picocli:picocli-codegen:4.7.7` and `//JAVAC_OPTIONS -proc:full` on every CLI script so the annotation processor generates `reflect-config.json` at compile-time for GraalVM ahead-of-time (AOT) compilation.
 - **Pure-Java vs Native C-Bindings (JNA/FFM)**: All CLI tools in this catalog (`digest`, `jwt`, `serve`, `fetch`, `nudge`, `typeit`, `jellyfin-backup`, `install-native`) are pure-Java (or standard FFM) and compile cleanly with GraalVM native image (`jbang --native`).
 - **JVM Memory & Startup Optimization**:
-- **Tier 1 (Ultra-Compact for Stateless/Short-Lived Micro-CLIs)** (`jwt`, `nudge`, `typeit`):
+  Include `--enable-native-access=ALL-UNNAMED` only on scripts that use FFM/JNI (`nudge`, `typeit`).
+  - **Tier 1 (Ultra-Compact for Stateless/Short-Lived Micro-CLIs)** (`jwt`, `install-native`, `nudge`, `typeit`):
     ```java
-    //JAVA_OPTIONS --enable-native-access=ALL-UNNAMED -XX:+UseSerialGC -Xms4m -Xmx32m -XX:TieredStopAtLevel=1 -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=16m -XX:-UsePerfData
+    //JAVA_OPTIONS -XX:+UseSerialGC -Xms4m -Xmx32m -XX:TieredStopAtLevel=1 -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=16m -XX:-UsePerfData
     ```
 
-  - **Tier 2 (High-Throughput Cryptography, I/O & Multithreaded Streaming)** (`digest`, `serve`, `fetch`):
+  - **Tier 2 (High-Throughput Cryptography, I/O & Multithreaded Streaming)** (`digest`, `jellyfin-backup`, `serve`, `fetch`):
 
     ```java
-    //JAVA_OPTIONS --enable-native-access=ALL-UNNAMED -XX:+UseSerialGC -Xms16m -Xmx64m
+    //JAVA_OPTIONS -XX:+UseSerialGC -Xms16m -Xmx64m -XX:CICompilerCount=2 -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=16m -XX:-UsePerfData
     ```
 
 ### Code Style & Formatting
@@ -208,14 +209,14 @@ All utilities **MUST** be fully functional across Windows, macOS, and Linux by d
 
 ### 1. Repository Directory Structure & Catalog Manifest (`jbang-catalog.json`)
 
-Applications live in dedicated subdirectories under `apps/`: `apps/<app-name>/<app-name>.java`.
+Applications live in dedicated subdirectories under `apps/`: `apps/<app-name>/<AppName>.java` (e.g., `apps/install-native/InstallNative.java`).
 Every new utility must be registered under `"aliases"` in `jbang-catalog.json`:
 
 ```json
 {
   "aliases": {
     "my-script": {
-      "script-ref": "apps/my-script/my-script.java",
+      "script-ref": "apps/my-script/MyScript.java",
       "description": "Short description of the utility."
     }
   }

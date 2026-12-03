@@ -41,13 +41,13 @@ import typeit.TypeitTest;
 
 /// Centralized test suite runner executing all catalog application unit and
 /// integration tests.
-public class RunAllTests {
+class RunAllTests {
 
 	private static final List<Class<?>> TEST_CLASSES = List.of(DigestTest.class, FetchTest.class,
 			InstallNativeTest.class, JellyfinBackupTest.class, JwtTest.class, NudgeTest.class,
 			ServeTest.class, TypeitTest.class);
 
-	public static void main(String... args) {
+	static void main(String... args) {
 		System.out.println("===============================================================");
 		System.out.println("  jbang-catalog Test Suite Runner");
 		System.out.printf("  Executing tests across %d applications%n", TEST_CLASSES.size());
@@ -69,10 +69,13 @@ public class RunAllTests {
 
 		System.out.println("---------------------------------------------------------------");
 		System.out.printf("Finished test run in %d ms%n", durationMs);
-		System.out.printf(
-				"Tests found:     %d%n" + "Tests started:   %d%n" + "Tests succeeded: %d%n"
-						+ "Tests failed:    %d%n" + "Tests skipped:   %d%n",
-				summary.getTestsFoundCount(), summary.getTestsStartedCount(),
+		System.out.printf("""
+				Tests found:     %d
+				Tests started:   %d
+				Tests succeeded: %d
+				Tests failed:    %d
+				Tests skipped:   %d
+				""", summary.getTestsFoundCount(), summary.getTestsStartedCount(),
 				summary.getTestsSucceededCount(), summary.getTestsFailedCount(),
 				summary.getTestsSkippedCount());
 		System.out.println("===============================================================");

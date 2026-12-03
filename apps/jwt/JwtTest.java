@@ -316,7 +316,7 @@ public class JwtTest {
 		assertTrue(inspectResult.stdout().contains("[Unsigned Token]"));
 	}
 
-	public static void main(String... args) {
+	static void main(String... args) {
 		var launcher = LauncherFactory.create();
 		var summaryListener = new SummaryGeneratingListener();
 		var request = LauncherDiscoveryRequestBuilder.request()

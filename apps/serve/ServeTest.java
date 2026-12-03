@@ -503,7 +503,7 @@ public class ServeTest {
 		}
 	}
 
-	public static void main(String... args) {
+	static void main(String... args) {
 		var launcher = LauncherFactory.create();
 		var summaryListener = new SummaryGeneratingListener();
 		var request = LauncherDiscoveryRequestBuilder.request()

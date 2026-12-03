@@ -202,7 +202,7 @@ public class DigestTest {
 		assertTrue(result.stdout().contains("b.txt"));
 	}
 
-	public static void main(String... args) {
+	static void main(String... args) {
 		var launcher = LauncherFactory.create();
 		var summaryListener = new SummaryGeneratingListener();
 		var request = LauncherDiscoveryRequestBuilder.request()
